@@ -190,6 +190,27 @@ class GBNetworkDispatcherOkHttpTest {
     }
 
     @Test
+    fun `GET body read failure calls onError and does not cache ETag`() {
+        server.enqueue(
+            MockResponse()
+                .setBody(RESPONSE_BODY)
+                .addHeader("ETag", "\"v1\"")
+                .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+        )
+        server.enqueue(MockResponse().setBody(RESPONSE_BODY))
+
+        var error: Throwable? = null
+        getSync(featuresUrl(), onError = { error = it })
+        assertNotNull(error)
+
+        getSync(featuresUrl())
+
+        server.takeRequest()
+        val second = server.takeRequest()
+        assertNull(second.getHeader("If-None-Match"))
+    }
+
+    @Test
     fun `POST 200 calls onSuccess with response body`() {
         server.enqueue(MockResponse().setBody("""{"ok":true}""").setResponseCode(200))
 
