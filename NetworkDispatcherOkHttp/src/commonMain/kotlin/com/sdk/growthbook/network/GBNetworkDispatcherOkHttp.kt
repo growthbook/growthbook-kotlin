@@ -184,14 +184,22 @@ class GBNetworkDispatcherOkHttp(
                     response.use { resp ->
                         when (resp.code) {
                             in 200..299 -> {
-                                // Store the ETag only if the URL matches featuresPathPattern
-                                if (featuresPathPattern.matches(request)) {
-                                    eTagCache.put(request, resp.headers["ETag"])
+                                val body = try {
+                                    resp.body?.string()
+                                } catch (e: IOException) {
+                                    onError(e)
+                                    return
                                 }
 
-                                resp.body?.string()?.let { body ->
+                                if (body != null) {
+                                    // Store the ETag only if the URL matches featuresPathPattern
+                                    if (featuresPathPattern.matches(request)) {
+                                        eTagCache.put(request, resp.headers["ETag"])
+                                    }
                                     onSuccess(body)
-                                } ?: onError(Exception("Response body is null: ${resp.body}"))
+                                } else {
+                                    onError(Exception("Response body is null: ${resp.body}"))
+                                }
                             }
 
                             304 -> {
