@@ -2,6 +2,8 @@ package com.sdk.growthbook.utils
 
 import com.sdk.growthbook.logger.GB
 import com.sdk.growthbook.model.GBContextualBandit
+import com.sdk.growthbook.model.GBInterleaving
+import com.sdk.growthbook.model.parseInterleavings
 import com.sdk.growthbook.serializable_model.SerializableGBContextualBandit
 import com.sdk.growthbook.serializable_model.SerializableGBFeature
 import com.sdk.growthbook.serializable_model.gbDeserialize
@@ -152,5 +154,27 @@ fun getBanditsFromEncryptedBandits(
     throw c
 } catch (t: Throwable) {
     GB.error(errorMessage = "Crypto: failed to decrypt contextual bandits", throwable = t)
+    null
+}
+
+internal fun getInterleavingsFromEncryptedInterleavings(
+    encryptedString: String,
+    encryptionKey: String,
+    subtleCrypto: Crypto? = null,
+): Map<String, GBInterleaving>? = try {
+    val parts = encryptedString.split(".")
+
+    val iv = decodeBase64(parts[0])
+    val key = decodeBase64(encryptionKey)
+    val stringToDecrypt = decodeBase64(parts[1])
+
+    val cryptoLocal = subtleCrypto ?: DefaultCrypto()
+
+    val decrypted = cryptoLocal.decrypt(stringToDecrypt, key, iv).decodeToString()
+    parseInterleavings(Json.parseToJsonElement(decrypted))
+} catch (c: CancellationException) {
+    throw c
+} catch (t: Throwable) {
+    GB.error(errorMessage = "Crypto: failed to decrypt interleavings", throwable = t)
     null
 }

@@ -40,9 +40,19 @@ import com.sdk.growthbook.model.GBFeaturesStatus
 import com.sdk.growthbook.model.GBExperimentResult
 import com.sdk.growthbook.kotlinx.serialization.from
 import com.sdk.growthbook.logger.GB
+import kotlin.coroutines.cancellation.CancellationException
 import com.sdk.growthbook.plugin.GBEventDispatch
 import com.sdk.growthbook.plugin.tracking.PluginRegistry
 import com.sdk.growthbook.model.GBContextualBandit
+import com.sdk.growthbook.model.GBInterleaving
+import com.sdk.growthbook.model.GBInterleavingVariation
+import com.sdk.growthbook.interleave.GB_INTERLEAVE_EXPOSURE_EVENT
+import com.sdk.growthbook.interleave.GBInterleaveExposure
+import com.sdk.growthbook.interleave.GBInterleaveResult
+import com.sdk.growthbook.interleave.INTERLEAVE_FEATURE_PREFIX
+import com.sdk.growthbook.interleave.InterleaveInputs
+import com.sdk.growthbook.interleave.runInterleave
+import com.sdk.growthbook.interleave.toEventProperties
 import com.sdk.growthbook.model.StackContext
 import com.sdk.growthbook.utils.GBFeaturesChangeHandler
 import com.sdk.growthbook.sandbox.CachingImpl
@@ -157,6 +167,9 @@ class GrowthBookSDK internal constructor(
     private var assigned: MutableMap<String, Pair<GBExperiment, GBExperimentResult>> =
         mutableMapOf()
     var pluginRegistry: PluginRegistry? = null
+    // Set once the warning that interleave exposures go nowhere has been logged. A race only
+    // costs a duplicate warning.
+    private var warnedNoInterleaveConsumer = false
 
     /**
      * JAVA Consumers preset Features
@@ -168,9 +181,10 @@ class GrowthBookSDK internal constructor(
                 features: GBFeatures?,
                 savedGroups: JsonObject?,
                 contextualBandits: Map<String, GBContextualBandit>?,
+                interleavings: Map<String, GBInterleaving>?,
                 isRemote: Boolean,
                 definitionsSource: GBDefinitionsOrigin,
-            ) = applyFetchedPayload(features, savedGroups, contextualBandits, isRemote, definitionsSource)
+            ) = applyFetchedPayload(features, savedGroups, contextualBandits, isRemote, definitionsSource, interleavings)
 
             override suspend fun onPayloadReady(model: FeaturesDataModel) =
                 this@GrowthBookSDK.onPayloadReady(model)
@@ -343,6 +357,126 @@ class GrowthBookSDK internal constructor(
         pluginRegistry?.flushAll()
     }
 
+    /**
+     * Merges the lists of an interleaving experiment's two rankers into one with team-draft
+     * interleaving, and reports the impression to the
+     * [GBSDKBuilder.setInterleaveExposureHandler] handler, the [GBEventLogger] and plugins
+     * implementing [com.sdk.growthbook.plugin.tracking.CustomEventReceiver]. The same payload and
+     * [rankingId] always give the same order.
+     *
+     * [getList] is called with each ranker's config as authored in GrowthBook, both at the same
+     * time, so what it shares between the two calls must be safe for concurrent use.
+     *
+     * The list is not interleaved, and nothing is reported, when the experiment is not in the
+     * payload, its targeting excludes the user, the user has no value for its hash attribute, the
+     * SDK is disabled or in QA mode, [enabled] is false, the second ranker fails or an item has no
+     * id. One ranker's list is served then, and [GBInterleaveResult.reason] says why: the first
+     * ranker's, the one the experiment's `$interleave:` flag names, or [fallbackConfig]'s when the
+     * experiment is not in the payload.
+     *
+     * Throws what [getList] throws for the list being served, which for an interleaved call is the
+     * first ranker's: the first ranker is the default, so nothing is left to serve without it.
+     *
+     * Not on [IGrowthBookSDK]: adding an abstract member to a public interface breaks every
+     * implementor. Hidden from Objective-C/Swift: [getList] is a suspend function type, which
+     * exports as a `KotlinSuspendFunction1` protocol Swift code cannot practically implement.
+     *
+     * @param key the interleaving experiment's key
+     * @param fallbackConfig the config [getList] gets when the experiment is not in the payload,
+     *   e.g. before it starts or after it stops
+     * @param rankingId one id per query or impression. It seeds the draft, so reusing it, e.g.
+     *   across pages, replays the same list. Defaults to a random UUID
+     * @param enabled false skips interleaving for this call, e.g. for a sort the user selected,
+     *   and serves the first ranker's list
+     * @param maxItems caps the returned list; null for no cap
+     * @param getItemId an item's id, which must not be empty. Defaults to the item itself for
+     *   strings and numbers, and the `id` field of a [GBJson] or [Map]
+     */
+    @OptIn(ExperimentalObjCRefinement::class)
+    @HiddenFromObjC
+    suspend fun <T> interleave(
+        key: String,
+        fallbackConfig: GBValue,
+        rankingId: String? = null,
+        enabled: Boolean = true,
+        maxItems: Int? = null,
+        getItemId: ((item: T) -> String)? = null,
+        getList: suspend (config: GBValue) -> List<T>,
+    ): GBInterleaveResult<T> {
+        // One snapshot for the definition, the flag and the attributes, so a payload update during
+        // the call can't pair a definition with another payload's flag
+        val snapshot = gbContext.evalSnapshot()
+        val inputs = InterleaveInputs(
+            interleavings = snapshot.interleavings,
+            attributes = snapshot.attributes + snapshot.attributeOverrides,
+            experimentsEnabled = gbContext.enabled && !gbContext.qaMode,
+            evaluateFeature = { featureId -> evaluateFeature(featureId, snapshot).gbValue },
+            reportExposure = { reportInterleaveExposure(it, snapshot.attributes) },
+        )
+        return runInterleave(inputs, key, fallbackConfig, rankingId, enabled, maxItems, getItemId, getList)
+    }
+
+    /**
+     * The rankers of every interleaving experiment in the payload, keyed by experiment key, with
+     * the control ranker first.
+     *
+     * For pre-computing rankings in a background job, which has no user to call [interleave] for.
+     * Nothing is evaluated and nothing is reported: these are every ranker that could be served to
+     * someone, not what a given user gets. An experiment is left out when it doesn't have exactly
+     * two rankers or its `$interleave:` flag isn't in the payload, since it can't be interleaved
+     * then. Empty until a payload has loaded.
+     */
+    fun getInterleaveRankers(): Map<String, List<GBInterleavingVariation>> {
+        val snapshot = gbContext.evalSnapshot()
+        return snapshot.interleavings.orEmpty().keys
+            .mapNotNull { key -> interleaveRankers(snapshot, key)?.let { key to it } }
+            .toMap()
+    }
+
+    /** The rankers of one interleaving experiment, as [getInterleaveRankers] returns them; empty when it has none. */
+    fun getInterleaveRankersForKey(key: String): List<GBInterleavingVariation> =
+        interleaveRankers(gbContext.evalSnapshot(), key).orEmpty()
+
+    private fun interleaveRankers(snapshot: EvalSnapshot, key: String): List<GBInterleavingVariation>? {
+        val variations = snapshot.interleavings?.get(key)?.variations ?: return null
+        if (variations.size != 2 || !snapshot.features.containsKey(INTERLEAVE_FEATURE_PREFIX + key)) return null
+        return variations
+    }
+
+    private fun reportInterleaveExposure(exposure: GBInterleaveExposure, attributes: Map<String, GBValue>) {
+        val handler = gbContext.interleaveExposureHandler
+        val hasEventConsumer = gbContext.eventLogger != null || pluginRegistry?.hasCustomEventReceiver == true
+        if (handler == null && !hasEventConsumer) {
+            if (!warnedNoInterleaveConsumer) {
+                warnedNoInterleaveConsumer = true
+                GB.warning(
+                    "GrowthBook: interleave exposures are not being recorded: set " +
+                        "setInterleaveExposureHandler, an event logger or a tracking plugin"
+                )
+            }
+            return
+        }
+        if (handler != null) {
+            // Exposure logging must never break serving
+            try {
+                handler(exposure)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                GB.warning("GrowthBook: interleave exposure handler failed: $t")
+            }
+        }
+        if (hasEventConsumer) {
+            GBEventDispatch.customEvent(
+                plugins = pluginRegistry,
+                eventLogger = gbContext.eventLogger,
+                eventName = GB_INTERLEAVE_EXPOSURE_EVENT,
+                properties = exposure.toEventProperties(),
+                attributes = attributes,
+            )
+        }
+    }
+
     /** Stops background polling started by [startPolling]. Safe to call when not polling. */
     fun stopPolling() {
         featuresViewModel.stopPolling()
@@ -470,6 +604,7 @@ class GrowthBookSDK internal constructor(
         contextualBandits: Map<String, GBContextualBandit>?,
         isRemote: Boolean,
         definitionsSource: GBDefinitionsOrigin,
+        interleavings: Map<String, GBInterleaving>? = null,
     ) {
         // Compute the diff only for authoritative results (network / SSE / fresh cache), against the
         // features currently applied. The non-authoritative cache pre-load that precedes a network
@@ -483,6 +618,9 @@ class GrowthBookSDK internal constructor(
             features = features,
             savedGroups = savedGroups?.mapValues { GBValue.from(it.value) },
             contextualBandits = contextualBandits,
+            // A payload with features is whole: its interleavings replace the previous ones, so an
+            // interleaving that was stopped (and dropped from the payload) stops being served.
+            interleavings = interleavings ?: if (features != null) emptyMap() else null,
             definitionsSource = definitionsSource,
             preserveNetworkDefinitions = !isRemote,
         )
