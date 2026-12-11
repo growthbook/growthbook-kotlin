@@ -16,6 +16,7 @@ import com.sdk.growthbook.kotlinx.serialization.from
 import com.sdk.growthbook.plugin.tracking.GrowthBookPlugin
 import com.sdk.growthbook.network.NetworkDispatcher
 import com.sdk.growthbook.serializable_model.SerializableFeaturesDataModel
+import com.sdk.growthbook.interleave.GBInterleaveExposureHandler
 import com.sdk.growthbook.serializable_model.gbDeserialize
 import com.sdk.growthbook.sandbox.CachingImpl
 import com.sdk.growthbook.sandbox.CachingLayer
@@ -127,6 +128,7 @@ class GBSDKBuilder(
     private var stickyBucketServiceFactory: ((CachingLayer) -> GBStickyBucketService)? = null
     private var featureUsageCallback: GBFeatureUsageCallback? = null
     private var eventLogger: GBEventLogger? = null
+    private var interleaveExposureHandler: GBInterleaveExposureHandler? = null
     private var plugins: List<GrowthBookPlugin>? = null
     private var remoteGroupIds: List<String>? = null
     private var initialFeatures: GBFeatures? = null
@@ -342,6 +344,21 @@ class GBSDKBuilder(
     }
 
     /**
+     * Registers a handler for every interleaved impression [GrowthBookSDK.interleave] drafts, with
+     * no de-duplication. Record these exposures for the interleaving analysis.
+     *
+     * The same impressions also reach the [setEventLogger] sink and plugins implementing
+     * [com.sdk.growthbook.plugin.tracking.CustomEventReceiver] (the built-in tracking plugin among
+     * them) as a [com.sdk.growthbook.interleave.GB_INTERLEAVE_EXPOSURE_EVENT] event, so set this
+     * only if you want the typed exposure. Invoked on the caller's coroutine: return quickly. A
+     * thrown exception is logged and swallowed.
+     */
+    fun setInterleaveExposureHandler(handler: GBInterleaveExposureHandler): GBSDKBuilder {
+        this.interleaveExposureHandler = handler
+        return this
+    }
+
+    /**
      * Registers plugins that receive lifecycle callbacks: [GrowthBookPlugin.init],
      * [GrowthBookPlugin.onExperimentViewed], [GrowthBookPlugin.onFeatureEvaluated], and [GrowthBookPlugin.close].
      */
@@ -505,6 +522,7 @@ class GBSDKBuilder(
             plugins = plugins,
             eventLogger = eventLogger,
             remoteGroupIds = remoteGroupIds,
+            interleaveExposureHandler = interleaveExposureHandler,
         )
 
     private inner class WaitForCallCaseHelper(
@@ -578,6 +596,7 @@ class GBSDKBuilder(
                     features = it.features,
                     savedGroups = it.savedGroups?.mapValues { (_, value) -> GBValue.from(value) },
                     contextualBandits = it.contextualBandits,
+                    interleavings = it.interleavings,
                     definitionsSource = GBDefinitionsOrigin.Provided,
                 )
             }

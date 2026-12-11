@@ -863,6 +863,61 @@ them.
 > **Note:** GrowthBook's querystring-based variation override (`?experiment-key=0`) is not implemented in this SDK, so it
 > does not apply to bandit rules either. Use `setForcedVariations` for the same effect.
 
+## Interleaving
+
+Interleaving experiments (an Enterprise feature, in private beta) compare two rankers — search, recommendations, a
+feed — on the same user and the same query. Instead of splitting users between them, `interleave` drafts one list from
+both rankers with team-draft interleaving and records which ranker contributed each item, so the analysis can tell
+which ranker's items people engage with. This needs far less traffic than an A/B test of the whole page, but answers
+only "which order do people prefer"; test revenue or retention with an ordinary experiment.
+
+Each round a coin seeded by the experiment and the `rankingId` decides which ranker picks first, and each takes its
+highest-ranked item not yet placed. An item both rankers pick is placed once and credited to neither (`competitive =
+false`), as are the items left after one ranker runs out.
+
+```kotlin
+val result = sdkInstance.interleave(
+    key = "search",
+    fallbackConfig = GBJson(mapOf("model" to GBString("existing"))), // used when the experiment isn't in the payload
+    rankingId = queryId,             // one per query or impression; reusing it (e.g. across pages) replays the list
+    getItemId = { product: Product -> product.id }, // not needed for strings, numbers or GBJson items with an "id"
+) { config ->
+    searchService.rank(query, config) // called once per ranker, with its config as authored in GrowthBook
+}
+
+render(result.result) // don't re-sort or filter it: the recorded positions would no longer match
+
+// On a click, send the join keys with the item's id
+sdkInstance.logEvent("Product Clicked", result.eventProperties(product.id))
+```
+
+Both rankers are fetched concurrently. When the list is not interleaved — the experiment isn't in the payload, its
+targeting excludes the user, the user has no value for its hash attribute, the SDK is disabled or in QA mode, the call
+passed `enabled = false` (e.g. for a sort the user chose), the second ranker throws or an item has no id — one ranker's
+list is served, `inExperiment` is false and `reason` says why. If the first ranker throws, the exception is the
+caller's: it is the default, so there is nothing left to serve.
+
+Every interleaved impression is reported once, with no de-duplication, as an `Interleave Exposure` event to the
+[structured event logger](#structured-event-logger) and to plugins implementing `CustomEventReceiver` — the built-in
+tracking plugin among them. For the typed exposure, register a handler:
+
+```kotlin
+GBSDKBuilder(...)
+    .setInterleaveExposureHandler { exposure ->
+        analytics.track("interleave_exposure", exposure.experimentId, exposure.rankingId, exposure.items)
+    }
+```
+
+To pre-compute rankings in a background job, which has no user to interleave for, `getInterleaveRankers()` and
+`getInterleaveRankersForKey(key)` return each experiment's two rankers and their configs.
+
+Interleavings arrive in the payload (plain or encrypted) next to the features; seed them with
+[`setInitialPayload`](#bundled-fallback-payload-setinitialpayload) for offline starts. GrowthBook only sends them to SDK
+connections whose SDK version supports interleaving.
+
+> **Note:** `interleave` is not exported to Objective-C/Swift: its ranking function is a Kotlin `suspend` lambda, which
+> Swift cannot practically implement. Call it from Kotlin code (including shared KMP code).
+
 ## Auto-tracking Plugin
 
 `GrowthBookTrackingPlugin` batches experiment exposures and feature evaluations and POSTs them to the GrowthBook ingest

@@ -4,6 +4,7 @@ package com.sdk.growthbook.features
 
 import com.sdk.growthbook.logger.GB
 import com.sdk.growthbook.model.GBContextualBandit
+import com.sdk.growthbook.model.GBInterleaving
 import com.sdk.growthbook.model.GBDefinitionsOrigin
 import com.sdk.growthbook.sandbox.CachingImpl
 import com.sdk.growthbook.sandbox.CachingLayer
@@ -63,6 +64,7 @@ internal interface FeaturesFlowDelegate {
         features: GBFeatures?,
         savedGroups: JsonObject?,
         contextualBandits: Map<String, GBContextualBandit>?,
+        interleavings: Map<String, GBInterleaving>?,
         isRemote: Boolean,
         definitionsSource: GBDefinitionsOrigin,
     )
@@ -617,6 +619,8 @@ internal class FeaturesViewModel(
                     encryptedSavedGroups = null,
                     contextualBandits = decoded.contextualBandits,
                     encryptedContextualBandits = null,
+                    interleavings = decoded.interleavings,
+                    encryptedInterleavings = null,
                 )
             )
 
@@ -664,6 +668,7 @@ internal class FeaturesViewModel(
                 features = outcome.payload.features,
                 savedGroups = outcome.payload.savedGroups,
                 contextualBandits = outcome.payload.contextualBandits,
+                interleavings = outcome.payload.interleavings,
                 isRemote = outcome.authoritative,
                 definitionsSource = when (outcome.source) {
                     Source.CACHE -> GBDefinitionsOrigin.Cache

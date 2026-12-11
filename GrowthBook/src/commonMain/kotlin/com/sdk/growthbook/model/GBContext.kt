@@ -5,6 +5,7 @@ package com.sdk.growthbook.model
 import com.sdk.growthbook.GBEventLogger
 import com.sdk.growthbook.GBTrackingCallback
 import com.sdk.growthbook.evaluators.GBFeatureUsageHelper
+import com.sdk.growthbook.interleave.GBInterleaveExposureHandler
 import com.sdk.growthbook.plugin.tracking.GrowthBookPlugin
 import com.sdk.growthbook.utils.GBFeatures
 import com.sdk.growthbook.utils.GBStickyAssignmentsDocument
@@ -35,6 +36,12 @@ internal data class EvalSnapshot(
     val stickyBucketIdentifierAttributes: List<String>? = null,
     val savedGroups: Map<String, GBValue>? = null,
     val contextualBandits: Map<String, GBContextualBandit>? = null,
+    /**
+     * Interleaving experiment definitions keyed by experiment key. Read alongside [features] from
+     * the same snapshot, so an interleaving is never paired with another payload's `$interleave:`
+     * flag.
+     */
+    val interleavings: Map<String, GBInterleaving>? = null,
     /**
      * The ids of the remote saved groups the user is in, resolved by the app. Evaluation reads them as
      * the [com.sdk.growthbook.utils.Constants.REMOTE_GROUP_IDS_ATTRIBUTE] attribute, over any value the
@@ -185,6 +192,12 @@ class GBContext internal constructor(
      * [com.sdk.growthbook.GBSDKBuilder.setRemoteGroupIds].
      */
     remoteGroupIds: List<String>? = null,
+
+    /**
+     * Receives every interleaved impression. Set via
+     * [com.sdk.growthbook.GBSDKBuilder.setInterleaveExposureHandler].
+     */
+    val interleaveExposureHandler: GBInterleaveExposureHandler? = null,
 ) {
 
     // Single source of truth for all cross-thread-shared evaluation inputs.
@@ -345,13 +358,16 @@ class GBContext internal constructor(
         mutateReportingAttributeChange { it.copy(attributes = it.attributes + attributes) }
 
     /**
-     * Atomically publish a freshly decoded payload: [features], [savedGroups] and [contextualBandits]
-     * land in a single swap. Done as one write (not three separate setters) because payload
-     * application runs on a background dispatcher while feature()/run() read from the app thread — a
+     * Atomically publish a freshly decoded payload: [features], [savedGroups], [contextualBandits]
+     * and [interleavings] land in a single swap. Done as one write (not separate setters) because
+     * payload application runs on a background dispatcher while feature()/run() read from the app
+     * thread — a
      * reader landing between the writes would otherwise see new features paired with the previous
      * generation's bandit definitions or saved groups.
      *
      * Absent fields keep their current values. The origin changes only when features are supplied.
+     * Callers applying a whole payload pass an empty [interleavings] map rather than null when the
+     * payload has features but no interleavings, so a stopped interleaving does not outlive it.
      * When [preserveNetworkDefinitions] is true and the snapshot holds network definitions,
      * ignore the entire cache payload, including saved groups and bandits. This keeps the
      * in-memory payload even when a different instance or process has written a newer cache entry.
@@ -360,6 +376,7 @@ class GBContext internal constructor(
         features: GBFeatures?,
         savedGroups: Map<String, GBValue>? = null,
         contextualBandits: Map<String, GBContextualBandit>? = null,
+        interleavings: Map<String, GBInterleaving>? = null,
         definitionsSource: GBDefinitionsOrigin,
         preserveNetworkDefinitions: Boolean = false,
     ) = mutate {
@@ -369,6 +386,7 @@ class GBContext internal constructor(
             definitionsSource = if (features == null) it.definitionsSource else definitionsSource,
             savedGroups = savedGroups ?: it.savedGroups,
             contextualBandits = contextualBandits ?: it.contextualBandits,
+            interleavings = interleavings ?: it.interleavings,
         )
     }
 

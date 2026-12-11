@@ -1,5 +1,6 @@
 package com.sdk.growthbook.ext
 
+import com.sdk.growthbook.interleave.GBInterleaveExposureHandler
 import com.sdk.growthbook.model.GBFeature
 import com.sdk.growthbook.model.GBFeatureRule
 import com.sdk.growthbook.model.GBString
@@ -9,6 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ConfigDslTest {
@@ -107,5 +109,18 @@ class ConfigDslTest {
         assertEquals("control", buildSdk(false).getStringOrNull("exp"))
 
         assertNotEquals("control", buildSdk(true).getStringOrNull("exp"))
+    }
+
+    @Test
+    fun `growthBook wires the interleave exposure handler into the SDK`() {
+        val handler: GBInterleaveExposureHandler = {}
+        val sdk = growthBook {
+            apiKey = "key"; apiHost = "host"
+            networkDispatcher = MockNetworkDispatcher()
+            cachingEnabled = false
+            interleaveExposureHandler = handler
+        }
+
+        assertSame(handler, sdk.getGBContext().interleaveExposureHandler)
     }
 }
