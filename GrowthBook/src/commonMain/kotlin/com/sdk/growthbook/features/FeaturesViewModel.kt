@@ -41,11 +41,11 @@ import kotlin.coroutines.resume
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 
-// Upper bound on a single network round in [FeaturesViewModel.runNetworkRound]. Both recommended
-// dispatchers (Ktor/OkHttp) default to an INFINITE read timeout so a server that accepts the
-// connection then never responds would otherwise leave awaitRefresh()/suspendFeature() hanging
-// forever. Kept dispatcher-agnostic here so custom NetworkDispatcher impls are bounded too.
-private const val NETWORK_ROUND_TIMEOUT_MILLIS = 30_000L
+// Upper bound on every network round ([FeaturesViewModel.performNetworkRound]): the fetch started by
+// initialize() as well as awaitRefresh()/suspendFeature()/polling. A dispatcher that accepts the
+// request but never calls back would otherwise hang the round forever. Kept dispatcher-agnostic here
+// so custom NetworkDispatcher impls are bounded too.
+internal const val NETWORK_ROUND_TIMEOUT_MILLIS = 30_000L
 
 /**
  * Interface for Feature API Completion Events
@@ -223,6 +223,12 @@ internal class FeaturesViewModel(
     private val remoteEvalGeneration = AtomicLong(0)
 
     /**
+     * GET rounds that delivered: a payload applied from a 200, or a 304. A GET round compares it with
+     * the value at its own start to tell whether another round delivered while it was waiting.
+     */
+    private val networkSuccesses = AtomicLong(0)
+
+    /**
      * Serializes the *application* of a remote-eval payload (the generation check + [handleNetworkModel]).
      * Without it the `generation == remoteEvalGeneration.load()` check and the suspend apply are not
      * atomic: on a multi-threaded dispatcher an older round whose check passed could finish its slow
@@ -387,19 +393,91 @@ internal class FeaturesViewModel(
     }
 
     /**
-     * The single network round: issues a remote-eval POST when [remoteEval] is true (mirroring the
-     * reference sdk-js `fetchFeatures()` branch on `isRemoteEval()`), otherwise a plain GET with 304
-     * handling, and feeds every result through the same [dispatch] pipeline. Returns only after the
-     * payload is fully applied (incl. the suspend sticky-bucket refresh in [handleNetworkModel] /
-     * onPayloadReady), so callers observe a completed refresh, not just a completed HTTP round.
+     * The single network round, bounded by [NETWORK_ROUND_TIMEOUT_MILLIS]: issues a remote-eval POST
+     * when [remoteEval] is true (mirroring the reference sdk-js `fetchFeatures()` branch on
+     * `isRemoteEval()`), otherwise a plain GET with 304 handling, and feeds every result through the
+     * same [dispatch] pipeline. Returns only after the payload is fully applied (incl. the suspend
+     * sticky-bucket refresh in [handleNetworkModel] / onPayloadReady), so callers observe a completed
+     * refresh, not just a completed HTTP round.
      *
-     * This is the one place the data-source callbacks are wired; [fetchFromNetwork] (fire-and-forget,
-     * cache-aware) and [runNetworkRound] (coalesced, timeout-bounded) are thin wrappers over it.
+     * Both wrappers go through here, so both are bounded: [fetchFromNetwork] (fire-and-forget,
+     * cache-aware — the fetch started by `initialize()`) and [runNetworkRound] (coalesced). A
+     * dispatcher that accepts the request but never calls back would otherwise hang the round forever
+     * and the refresh handler would never fire. Custom `NetworkDispatcher`s are a supported use case,
+     * so the bound lives here rather than relying on every dispatcher's own timeout.
+     *
+     * The timeout covers only the wait for a callback. Once a success or 304 has arrived, the round
+     * waits for its payload to be applied however long that takes, and returns that result.
+     *
+     * Failure reporting (the rules live in [NetworkRound]; the policy in [reportRoundFailure]):
+     * - A round reports at most one failure. A failure callback that arrives after a timeout is
+     *   dropped, so the refresh handler is not told twice that the same round failed.
+     * - A failure of a round that has been superseded — a newer remote-eval generation exists, or
+     *   another GET round succeeded while this one waited — is dropped as [FetchResult.Superseded].
+     *   Reporting it would mark the SDK as failed (and, with `serveStaleOnError`, overwrite fresh
+     *   features with an expired cache) after a newer round already delivered.
+     * - Otherwise a timeout is reported like any other failed automatic refresh: as a failure, or,
+     *   with `serveStaleOnError`, by serving the expired [onErrorFallback].
+     *
+     * A *successful* callback that arrives after the timeout is still applied and reported: the
+     * payload is genuine, and a consumer that turned the dispatcher's own timeout off
+     * (`fetchTimeoutMillis = null`) for a slow network still gets its features, only after an early
+     * failure report.
      */
     private suspend fun performNetworkRound(
         payload: GBRemoteEvalParams?,
         generation: Long,
         onErrorFallback: DecodedPayload? = null
+    ): FetchResult {
+        val successesAtStart = networkSuccesses.load()
+        val round = NetworkRound(
+            generation = generation,
+            // In remote-eval mode a newer generation supersedes this round; on the GET path any round
+            // that succeeded since this one started has already delivered fresher features.
+            isSuperseded = {
+                if (remoteEval) generation != remoteEvalGeneration.load()
+                else networkSuccesses.load() > successesAtStart
+            },
+            reportFailure = { error -> reportRoundFailure(error, onErrorFallback) },
+        )
+        // On timeout: if the dispatcher never called back, this surfaces a network failure so
+        // remoteSourceFeaturesFetchResult leaves NoResultYet, suspendFeature()'s bounded-retry path
+        // can escape instead of hanging forever, and the refresh handler fires for the fetch started
+        // by initialize(). If a success arrived and is still being applied (e.g. a slow sticky-bucket
+        // refresh), timedOut waits for the apply and returns its result instead.
+        return withTimeoutOrNull(NETWORK_ROUND_TIMEOUT_MILLIS.milliseconds) {
+            awaitNetworkCallbacks(payload, round)
+        } ?: round.timedOut(GBError(Exception("Feature fetch timed out")))
+    }
+
+    /**
+     * Reports a failed automatic refresh: serves the expired [onErrorFallback] when stale-if-error is
+     * on and one exists, otherwise dispatches the failure. Called by [NetworkRound] at most once per
+     * round, and never for a superseded one.
+     */
+    private fun reportRoundFailure(error: GBError, onErrorFallback: DecodedPayload?) {
+        if (cachePolicy.serveStaleOnError && onErrorFallback != null) {
+            // stale-if-error: serve the expired cache as a NON-authoritative payload.
+            // Intentionally silent to the refresh handler — a non-authoritative Ready
+            // fires neither the success nor the failure delegate path. The handler's
+            // (Boolean, GBError?) contract cannot express "stale fallback served", so
+            // signalling either side would mislead. Documented on
+            // GBSDKBuilder.setServeStaleOnError; revisit if the handler ever grows a
+            // dedicated stale signal.
+            dispatch(FetchOutcome.Ready(onErrorFallback, source = Source.STALE, authoritative = false))
+        } else {
+            dispatch(FetchOutcome.Failed(error, source = Source.NETWORK))
+        }
+    }
+
+    /**
+     * Wires the data-source callbacks for one round and suspends until one of them resumes it.
+     * Unbounded on its own — only ever called through [performNetworkRound], which adds the timeout
+     * and keeps the [round]'s bookkeeping.
+     */
+    private suspend fun awaitNetworkCallbacks(
+        payload: GBRemoteEvalParams?,
+        round: NetworkRound,
     ): FetchResult = suspendCancellableCoroutine { cont ->
         // Resume the continuation at most once: the synchronous catch below and an async data-source
         // callback could otherwise both resume it (e.g. a misbehaving dispatcher that invokes a
@@ -407,6 +485,27 @@ internal class FeaturesViewModel(
         fun resumeOnce(result: FetchResult) {
             if (cont.isActive) cont.resume(result)
         }
+        // Ends a round whose success/304 callback arrived: completes the round's "applied" signal too,
+        // which performNetworkRound awaits when the timeout fired while the payload was being applied.
+        fun finishApplied(result: FetchResult) {
+            round.onApplied(result)
+            resumeOnce(result)
+        }
+        // Applies a payload on coroutineScope and always ends the round, even when the apply exits by
+        // an exception: a timeout that already saw the success waits for this, so a missed
+        // finishApplied would hang the round (and, on the awaitRefresh path, every later refresh that
+        // joins it) for good.
+        fun launchApply(apply: suspend () -> FetchResult) {
+            coroutineScope.launch {
+                var result = FetchResult.Failed
+                try {
+                    result = apply()
+                } finally {
+                    finishApplied(result)
+                }
+            }
+        }
+        val generation = round.generation
         try {
             if (remoteEval) {
                 // [generation] tags this remote-eval round (assigned by the caller at the ordering
@@ -419,7 +518,8 @@ internal class FeaturesViewModel(
                 dataSource.fetchRemoteEval(
                     params = payload,
                     success = {
-                        coroutineScope.launch {
+                        round.onSucceeded()
+                        launchApply {
                             // Check the generation and apply the payload atomically under applyMutex:
                             // the check must hold until handleNetworkModel finishes, or a newer round
                             // could apply in between and then be overwritten by this (older) one.
@@ -438,88 +538,67 @@ internal class FeaturesViewModel(
                                     // payload would let it leak to the next user on the same key. Mirror
                                     // the read-side bypass in serveCache — remote-eval never touches the cache.
                                     val outcome = handleNetworkModel(it.data, generation, persistToCache = false)
-                                    resumeOnce(
-                                        if (outcome != null) FetchResult.Success else FetchResult.Superseded
-                                    )
+                                    if (outcome != null) FetchResult.Success else FetchResult.Superseded
                                 } else {
                                     // Stale: payload not applied → do not report Success. Always resume
                                     // (no leak / no 30s timeout hang), but with a distinct result.
-                                    resumeOnce(FetchResult.Superseded)
+                                    FetchResult.Superseded
                                 }
                             }
                         }
                     },
                     failure = {
-                        if (generation == remoteEvalGeneration.load()) {
-                            dispatch(FetchOutcome.Failed(GBError(it.exception), source = Source.NETWORK))
-                            resumeOnce(FetchResult.Failed)
-                        } else {
-                            // A stale failure is not the current fetch's failure either.
-                            resumeOnce(FetchResult.Superseded)
-                        }
+                        // A stale generation's failure is not the current fetch's failure either:
+                        // round.fail drops it as Superseded.
+                        resumeOnce(round.fail(GBError(it.exception)))
                     }
                 )
             } else {
                 dataSource.fetchFeatures(
                     success = {
-                        coroutineScope.launch {
-                            handleNetworkModel(it)
-                            resumeOnce(FetchResult.Success)
+                        round.onSucceeded()
+                        launchApply {
+                            // Only a payload that was actually applied counts as a delivered round for
+                            // the supersede check: a 200 whose body cannot be decoded must not silence
+                            // another round's failure (or its stale-if-error fallback).
+                            if (handleNetworkModel(it) is FetchOutcome.Ready) networkSuccesses.incrementAndFetch()
+                            FetchResult.Success
                         }
                     },
                     failure = {
-                        if (cachePolicy.serveStaleOnError && onErrorFallback != null) {
-                            // stale-if-error: serve the expired cache as a NON-authoritative payload.
-                            // Intentionally silent to the refresh handler — a non-authoritative Ready
-                            // fires neither the success nor the failure delegate path. The handler's
-                            // (Boolean, GBError?) contract cannot express "stale fallback served", so
-                            // signalling either side would mislead. Documented on
-                            // GBSDKBuilder.setServeStaleOnError; revisit if the handler ever grows a
-                            // dedicated stale signal.
-                            dispatch(FetchOutcome.Ready(onErrorFallback, source = Source.STALE, authoritative = false))
-                        } else {
-                            dispatch(FetchOutcome.Failed(GBError(it), source = Source.NETWORK))
-                        }
-                        resumeOnce(FetchResult.Failed)
+                        resumeOnce(round.fail(GBError(it)))
                     },
                     onNotModified = {
+                        round.onSucceeded()
+                        networkSuccesses.incrementAndFetch()
                         dispatch(FetchOutcome.NotModified)
-                        resumeOnce(FetchResult.NotModified)
+                        finishApplied(FetchResult.NotModified)
                     }
                 )
             }
         } catch (cancellation: CancellationException) {
-            // Never swallow cancellation: it must propagate so runNetworkRound's withTimeoutOrNull and
-            // close()/coroutineScope cancellation keep working. Unlike a real error it is not reported
-            // as a fetch failure.
+            // Never swallow cancellation: it must propagate so performNetworkRound's withTimeoutOrNull
+            // and close()/coroutineScope cancellation keep working. Unlike a real error it is not
+            // reported as a fetch failure.
             throw cancellation
         } catch (t: Throwable) {
             // A dispatcher that throws synchronously while enqueuing the request (e.g. a custom
             // NetworkDispatcher) must be surfaced as a normal fetch failure — not swallowed by the
             // coroutine machinery (fire-and-forget path) nor rethrown into initialize()/setAttributes()
             // (coalesced path). Both wrappers then behave consistently.
-            dispatch(FetchOutcome.Failed(GBError(t), source = Source.NETWORK))
-            resumeOnce(FetchResult.Failed)
+            resumeOnce(round.fail(GBError(t)))
         }
     }
 
     /**
-     * The coalesced-refresh runner behind [awaitRefresh]: wraps [performNetworkRound] with a bounded
-     * timeout so a dispatcher that accepts the request but never calls back cannot hang
-     * suspendFeature()'s retry loop forever. Uses the instance [remoteEval] mode with a live payload
-     * from [remoteEvalPayloadProvider].
+     * The coalesced-refresh runner behind [awaitRefresh]: one timeout-bounded [performNetworkRound]
+     * (so a dispatcher that never calls back cannot hang suspendFeature()'s retry loop forever), in
+     * the instance [remoteEval] mode with a live payload from [remoteEvalPayloadProvider].
      */
-    private suspend fun runNetworkRound(): FetchResult =
-        withTimeoutOrNull(NETWORK_ROUND_TIMEOUT_MILLIS.milliseconds) {
-            val generation = if (remoteEval) remoteEvalGeneration.incrementAndFetch() else 0L
-            performNetworkRound(remoteEvalPayloadProvider(), generation)
-        } ?: run {
-            // Timed out: the dispatcher accepted the request but never invoked any callback.
-            // Surface it as a network failure so remoteSourceFeaturesFetchResult leaves NoResultYet
-            // and suspendFeature()'s bounded-retry path can escape instead of hanging forever.
-            dispatch(FetchOutcome.Failed(GBError(Exception("Feature fetch timed out")), source = Source.NETWORK))
-            FetchResult.Failed
-        }
+    private suspend fun runNetworkRound(): FetchResult {
+        val generation = if (remoteEval) remoteEvalGeneration.incrementAndFetch() else 0L
+        return performNetworkRound(remoteEvalPayloadProvider(), generation)
+    }
 
     private fun serveCache(policy: FetchPolicy): CacheOutcome {
         // Remote-eval payloads are evaluated server-side against the CURRENT attributes/forced
@@ -574,8 +653,10 @@ internal class FeaturesViewModel(
      * Fire-and-forget network fetch behind the cache-aware [fetchFeatures]. Starts a *fresh*
      * [performNetworkRound] (never joins the coalesced in-flight request, so a state-change-driven
      * fetch — e.g. a remote-eval refresh after an attribute change — always sends the current
-     * payload) and reports the result through the delegate. Not timeout-bounded (that is
-     * [awaitRefresh]/[runNetworkRound]'s job); observe completion via the refresh handler.
+     * payload) and reports the result through the delegate. Bounded by the same timeout as every
+     * round (see [performNetworkRound]), so the fetch started by `initialize()` always ends in a
+     * refresh-handler call even if the dispatcher never calls back; observe completion via the
+     * refresh handler.
      */
     private fun fetchFromNetwork(payload: GBRemoteEvalParams?, onErrorFallback: DecodedPayload?) {
         val generation = if (remoteEval) remoteEvalGeneration.incrementAndFetch() else 0L
