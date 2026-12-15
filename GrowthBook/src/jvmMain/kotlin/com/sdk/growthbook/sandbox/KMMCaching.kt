@@ -24,7 +24,7 @@ internal actual object CachingImpl {
  */
 internal class CachingJvm : CachingLayer {
 
-    private val json = Json { prettyPrint = true; isLenient = true; ignoreUnknownKeys = true }
+    private val json = Json { isLenient = true; ignoreUnknownKeys = true }
     private val fileLock = ConcurrentHashMap<String, Any>()
 
     /** Persist [content] to the cache file for [fileName] via a temp file + atomic rename. */

@@ -2,6 +2,8 @@ package com.sdk.growthbook
 
 import com.sdk.growthbook.sandbox.CachingImpl
 import com.sdk.growthbook.sandbox.CachingJvm
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Rule
@@ -58,6 +60,22 @@ class CachingJvmTest {
 
         assertTrue(fileContents != null)
         assertEquals(fileContents.jsonPrimitive.content, "GrowthBook")
+    }
+
+    @Test
+    fun testReadsPrettyPrintedCacheAndWritesCompactJson() {
+        val manager = CachingJvm()
+        val fileName = "gb-features.txt"
+        val file = manager.getTargetFile(fileName)
+        val compact = """{"banner":{"defaultValue":"Summer  sale"}}"""
+        val expected = Json.parseToJsonElement(compact)
+        val legacyJson = Json { prettyPrint = true }
+        file.writeText(legacyJson.encodeToString(JsonElement.serializer(), expected))
+
+        assertEquals(expected, manager.getContent(fileName))
+        manager.saveContent(fileName, expected)
+        assertEquals(compact, file.readText())
+        assertEquals(expected, manager.getContent(fileName))
     }
 
     @Test
