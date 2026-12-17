@@ -27,6 +27,8 @@ class SpecCoverageTests {
         "decrypt" to "GBEncryptedFeatures",
         "stickyBucket" to "GBStickyBucketingFeatureTests",
         "contextualBandit" to "GBContextualBanditTest",
+        "teamDraft" to "GBInterleaveTests",
+        "interleave" to "GBInterleaveTests",
         "savedGroupReferencesV2.evalCondition" to "GBSavedGroupReferencesV2Tests",
         "savedGroupReferencesV2.feature" to "GBSavedGroupReferencesV2Tests",
         "savedGroupReferencesV2.run" to "GBSavedGroupReferencesV2Tests",

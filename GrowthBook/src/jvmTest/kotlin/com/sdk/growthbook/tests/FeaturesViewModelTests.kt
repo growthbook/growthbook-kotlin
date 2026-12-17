@@ -12,6 +12,7 @@ import com.sdk.growthbook.model.GBBoolean
 import com.sdk.growthbook.model.GBDefinitionsOrigin
 import com.sdk.growthbook.model.GBContext
 import com.sdk.growthbook.model.GBContextualBandit
+import com.sdk.growthbook.model.GBInterleaving
 import com.sdk.growthbook.model.GBNumber
 import com.sdk.growthbook.model.GBOptions
 import kotlinx.coroutines.CompletableDeferred
@@ -337,6 +338,7 @@ class FeaturesViewModelTests : FeaturesFlowDelegate {
                 features: GBFeatures?,
                 savedGroups: JsonObject?,
                 contextualBandits: Map<String, GBContextualBandit>?,
+                interleavings: Map<String, GBInterleaving>?,
                 isRemote: Boolean,
                 definitionsSource: GBDefinitionsOrigin,
             ) {
@@ -437,6 +439,7 @@ class FeaturesViewModelTests : FeaturesFlowDelegate {
                 features: GBFeatures?,
                 savedGroups: JsonObject?,
                 contextualBandits: Map<String, GBContextualBandit>?,
+                interleavings: Map<String, GBInterleaving>?,
                 isRemote: Boolean,
                 definitionsSource: GBDefinitionsOrigin,
             ) {
@@ -510,6 +513,7 @@ class FeaturesViewModelTests : FeaturesFlowDelegate {
                 features: GBFeatures?,
                 savedGroups: JsonObject?,
                 contextualBandits: Map<String, GBContextualBandit>?,
+                interleavings: Map<String, GBInterleaving>?,
                 isRemote: Boolean,
                 definitionsSource: GBDefinitionsOrigin,
             ) {
@@ -586,6 +590,7 @@ class FeaturesViewModelTests : FeaturesFlowDelegate {
                 features: GBFeatures?,
                 savedGroups: JsonObject?,
                 contextualBandits: Map<String, GBContextualBandit>?,
+                interleavings: Map<String, GBInterleaving>?,
                 isRemote: Boolean,
                 definitionsSource: GBDefinitionsOrigin,
             ) = Unit
@@ -1042,6 +1047,7 @@ class FeaturesViewModelTests : FeaturesFlowDelegate {
                 features: GBFeatures?,
                 savedGroups: JsonObject?,
                 contextualBandits: Map<String, GBContextualBandit>?,
+                interleavings: Map<String, GBInterleaving>?,
                 isRemote: Boolean,
                 definitionsSource: GBDefinitionsOrigin,
             ) = Unit
@@ -1173,6 +1179,7 @@ class FeaturesViewModelTests : FeaturesFlowDelegate {
                 features: GBFeatures?,
                 savedGroups: JsonObject?,
                 contextualBandits: Map<String, GBContextualBandit>?,
+                interleavings: Map<String, GBInterleaving>?,
                 isRemote: Boolean,
                 definitionsSource: GBDefinitionsOrigin,
             ) {
@@ -1296,6 +1303,7 @@ class FeaturesViewModelTests : FeaturesFlowDelegate {
                 features: GBFeatures?,
                 savedGroups: JsonObject?,
                 contextualBandits: Map<String, GBContextualBandit>?,
+                interleavings: Map<String, GBInterleaving>?,
                 isRemote: Boolean,
                 definitionsSource: GBDefinitionsOrigin,
             ) {
@@ -1339,6 +1347,7 @@ class FeaturesViewModelTests : FeaturesFlowDelegate {
         features: GBFeatures?,
         savedGroups: JsonObject?,
         contextualBandits: Map<String, GBContextualBandit>?,
+        interleavings: Map<String, GBInterleaving>?,
         isRemote: Boolean,
         definitionsSource: GBDefinitionsOrigin,
     ) {

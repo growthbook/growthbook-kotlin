@@ -20,6 +20,9 @@ class PluginRegistry(plugins: List<GrowthBookPlugin>?) {
         if (plugins.isNullOrEmpty()) emptyList() else plugins
     val isEmpty: Boolean get() = plugins.isEmpty()
 
+    /** Whether any plugin opted into [CustomEventReceiver], so explicit events have somewhere to go. */
+    internal val hasCustomEventReceiver: Boolean = this.plugins.any { it is CustomEventReceiver }
+
     fun initAll() {
         if (plugins.isEmpty()) return
 

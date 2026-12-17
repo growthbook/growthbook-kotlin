@@ -4,6 +4,7 @@ import com.sdk.growthbook.model.GBJson
 import com.sdk.growthbook.model.GBNull
 import com.sdk.growthbook.model.GBArray
 import com.sdk.growthbook.model.GBValue
+import com.sdk.growthbook.utils.isJsTruthy
 import com.sdk.growthbook.utils.GBUtils
 import com.sdk.growthbook.utils.Constants
 import com.sdk.growthbook.model.GBNumber
@@ -620,16 +621,6 @@ internal class GBConditionEvaluator {
         val type = (entry["type"] as? GBString)?.value
         return type != "list" && type != "condition"
     }
-
-    /** JS truthiness: `false`, `0`, `NaN`, `""` and null are falsy; arrays and objects are truthy. */
-    private fun GBValue.isJsTruthy(): Boolean =
-        when (this) {
-            is GBBoolean -> value
-            is GBNumber -> value.toDouble().let { it != 0.0 && !it.isNaN() }
-            is GBString -> value.isNotEmpty()
-            GBNull, GBValue.Unknown -> false
-            is GBArray, is GBJson -> true
-        }
 
     private fun GBValue.asKey(): String =
         when (this) {

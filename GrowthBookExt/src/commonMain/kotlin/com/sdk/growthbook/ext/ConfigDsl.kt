@@ -5,6 +5,7 @@ import com.sdk.growthbook.GBFeatureUsageCallback
 import com.sdk.growthbook.GBSDKBuilder
 import com.sdk.growthbook.GBTrackingCallback
 import com.sdk.growthbook.GrowthBookSDK
+import com.sdk.growthbook.interleave.GBInterleaveExposureHandler
 import com.sdk.growthbook.model.GBValue
 import com.sdk.growthbook.network.NetworkDispatcher
 import com.sdk.growthbook.plugin.tracking.GrowthBookPlugin
@@ -93,6 +94,13 @@ class GrowthBookConfigBuilder {
      * addition to [featureUsageCallback], [trackingCallback] and [plugins], never instead of them.
      */
     var eventLogger: GBEventLogger? = null
+
+    /**
+     * Optional handler for every interleaved impression
+     * [com.sdk.growthbook.GrowthBookSDK.interleave] drafts. The same impressions also reach
+     * [eventLogger] and [plugins] as an `Interleave Exposure` event.
+     */
+    var interleaveExposureHandler: GBInterleaveExposureHandler? = null
 
     /**
      * Plugins receiving lifecycle callbacks (init / experiment viewed / feature evaluated /
@@ -198,6 +206,7 @@ class GrowthBookConfigBuilder {
         featuresChangeHandler?.let { builder.setFeaturesChangeHandler(it) }
         featureUsageCallback?.let { builder.setFeatureUsageCallback(it) }
         eventLogger?.let { builder.setEventLogger(it) }
+        interleaveExposureHandler?.let { builder.setInterleaveExposureHandler(it) }
         cacheMaxAge?.let { builder.setCacheMaxAge(it) }
         cachingLayer?.let { builder.setCachingLayer(it) }
         if (plugins.isNotEmpty()) {

@@ -1,12 +1,28 @@
 package com.sdk.growthbook.utils
 
+import com.sdk.growthbook.model.GBArray
+import com.sdk.growthbook.model.GBBoolean
+import com.sdk.growthbook.model.GBJson
+import com.sdk.growthbook.model.GBNull
 import com.sdk.growthbook.model.GBNumber
+import com.sdk.growthbook.model.GBString
+import com.sdk.growthbook.model.GBValue
 import kotlin.math.abs
 
 /*
  * JS number formatting, so a numeric hash attribute hashes to the same bucket as in the JS
  * SDK: `String(1.0)` is "1" and `String(1e21)` is "1e+21".
  */
+
+/** JS truthiness: `false`, `0`, `NaN`, `""` and null are falsy; arrays and objects are truthy. */
+internal fun GBValue.isJsTruthy(): Boolean =
+    when (this) {
+        is GBBoolean -> value
+        is GBNumber -> value.toDouble().let { it != 0.0 && !it.isNaN() }
+        is GBString -> value.isNotEmpty()
+        GBNull, GBValue.Unknown -> false
+        is GBArray, is GBJson -> true
+    }
 
 private const val MAX_SAFE_INTEGER = 9007199254740992.0
 
