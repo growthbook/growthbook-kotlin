@@ -158,6 +158,14 @@ class GBSDKBuilder(
     /**
      * Set Refresh Handler - Will be called when cache is refreshed.
      *
+     * Every network refresh, including the first fetch started by [initialize], is bounded by the
+     * SDK to 30 seconds regardless of the `NetworkDispatcher`: if the dispatcher has not called back
+     * by then, the handler is called with `isSuccess = false` (unless [setServeStaleOnError] serves an
+     * expired cache instead, which does not call the handler). A failure that arrives later for the
+     * same refresh is not reported again, and neither is the failure of a refresh that a newer one
+     * has already completed; a response that arrives later is still applied and reported as a
+     * success.
+     *
      * Note: the handler is invoked from the SDK's payload-processing dispatcher (the platform IO
      * dispatcher by default), i.e. on a background thread — not necessarily the main thread.
      * Marshal back to your UI thread yourself if the callback touches UI state.
