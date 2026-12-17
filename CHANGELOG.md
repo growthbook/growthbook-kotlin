@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
+## [10.3.1](https://github.com/growthbook/growthbook-kotlin/compare/10.3.0...10.3.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* write compact JSON to the on-disk cache ([#308](https://github.com/growthbook/growthbook-kotlin/issues/308)) ([08b6b7b](https://github.com/growthbook/growthbook-kotlin/commit/08b6b7bdf3170358cfe3c19ca7052c7a171eeb8c))
+
 ## [10.3.0](https://github.com/growthbook/growthbook-kotlin/compare/10.2.0...10.3.0) (2026-11-26)
 
 
