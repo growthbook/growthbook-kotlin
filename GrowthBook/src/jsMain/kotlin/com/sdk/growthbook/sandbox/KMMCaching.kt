@@ -14,7 +14,6 @@ internal class CachingJS : CachingLayer {
     private val json = Json { isLenient = true; ignoreUnknownKeys = true; }
 
     // No prettyPrint: minify to conserve the ~5 MB localStorage quota
-    // (the disk targets pretty-print only for human file inspection, which does not apply here).
     override fun saveContent(fileName: String, content: JsonElement) {
         try {
             val jsonContents = json.encodeToString(JsonElement.serializer(), content)

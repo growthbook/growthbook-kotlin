@@ -24,7 +24,7 @@ class CachingAndroid : CachingLayer {
     /**
      * JSON Parser SetUp
      */
-    private val json = Json { prettyPrint = true; isLenient = true; ignoreUnknownKeys = true }
+    private val json = Json { isLenient = true; ignoreUnknownKeys = true }
 
     private val fileLock = ConcurrentHashMap<String, Any>()
 

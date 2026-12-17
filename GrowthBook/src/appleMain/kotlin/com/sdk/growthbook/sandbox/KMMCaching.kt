@@ -28,7 +28,7 @@ internal actual object CachingImpl {
 @OptIn(ExperimentalForeignApi::class)
 @Suppress("CAST_NEVER_SUCCEEDS")
 internal class CachingIOS : CachingLayer {
-    private val json = Json { prettyPrint = true; isLenient = true; ignoreUnknownKeys = true }
+    private val json = Json { isLenient = true; ignoreUnknownKeys = true }
 
     /** Persist [content] atomically to the cache file for [fileName]. */
     override fun saveContent(fileName: String, content: JsonElement) {
