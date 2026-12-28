@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.2](https://github.com/growthbook/growthbook-kotlin/compare/NetworkDispatcherOkHttp-1.2.1...NetworkDispatcherOkHttp-1.2.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **okhttp:** report body read failures through onError ([#307](https://github.com/growthbook/growthbook-kotlin/issues/307)) ([8144cae](https://github.com/growthbook/growthbook-kotlin/commit/8144cae4aea3ca3ae09f696808cf07c8f6157d53)), closes [#305](https://github.com/growthbook/growthbook-kotlin/issues/305)
+
 ## [1.2.1](https://github.com/growthbook/growthbook-kotlin/compare/NetworkDispatcherOkHttp-1.2.0...NetworkDispatcherOkHttp-1.2.1) (2026-11-17)
 
 
