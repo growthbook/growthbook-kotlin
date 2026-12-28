@@ -60,6 +60,8 @@ class GBNetworkDispatcherOkHttp(
      * 10s per-read timeout governs the fetch — too tight for a large payload on a slow
      * network, and invisible to the caller. `null` leaves the [client]'s own configuration.
      * SSE is unaffected: it uses its own connection with streaming-appropriate timeouts.
+     * `0` means no call or read timeout, even if the [client] configures one. A negative value or
+     * one above [Int.MAX_VALUE] throws [IllegalArgumentException].
      */
     private val fetchTimeoutMillis: Long? = DEFAULT_FETCH_TIMEOUT_MILLIS,
 
@@ -67,6 +69,13 @@ class GBNetworkDispatcherOkHttp(
 
     companion object {
         const val DEFAULT_FETCH_TIMEOUT_MILLIS: Long = 30_000L
+    }
+
+    init {
+        // OkHttp rejects these values too, but only when [fetchClient] is built by the first request.
+        require(fetchTimeoutMillis == null || fetchTimeoutMillis in 0..Int.MAX_VALUE) {
+            "fetchTimeoutMillis must be between 0 (no timeout) and ${Int.MAX_VALUE}, but was $fetchTimeoutMillis"
+        }
     }
 
     // Regex to match the desired URL pattern: "/api/features/<clientKey>"

@@ -5,6 +5,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -118,5 +119,40 @@ class GBNetworkDispatcherOkHttpTimeoutTest {
 
         assertTrue("POST never called back", latch.await(10, TimeUnit.SECONDS))
         assertTrue("expected a timeout, got $error", error is InterruptedIOException)
+    }
+
+    @Test
+    fun `zero fetchTimeout means no timeout even when the client configures one`() {
+        server.enqueue(stalledResponse(stallMillis = 800))
+        var error: Throwable? = null
+        var body: String? = null
+
+        val dispatcher = GBNetworkDispatcherOkHttp(client = tightClient(), fetchTimeoutMillis = 0)
+        getSync(dispatcher, onSuccess = { body = it }, onError = { error = it })
+
+        assertNull("0 should disable the timeout, got $error", error)
+        assertTrue(body == RESPONSE_BODY)
+    }
+
+    @Test
+    fun `largest fetchTimeout is accepted by OkHttp`() {
+        server.enqueue(stalledResponse(stallMillis = 0))
+        var error: Throwable? = null
+        var body: String? = null
+
+        val dispatcher = GBNetworkDispatcherOkHttp(fetchTimeoutMillis = Int.MAX_VALUE.toLong())
+        getSync(dispatcher, onSuccess = { body = it }, onError = { error = it })
+
+        assertNull(error)
+        assertTrue(body == RESPONSE_BODY)
+    }
+
+    @Test
+    fun `out-of-range fetchTimeout is rejected at construction`() {
+        listOf(-1L, Long.MIN_VALUE, Int.MAX_VALUE + 1L).forEach { millis ->
+            assertThrows(IllegalArgumentException::class.java) {
+                GBNetworkDispatcherOkHttp(fetchTimeoutMillis = millis)
+            }
+        }
     }
 }

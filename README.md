@@ -99,6 +99,28 @@ If you are accessing features the first time there will be no features right aft
 .initialize()
 ```
 
+#### Fetch timeout (`fetchTimeoutMillis`)
+
+Both bundled dispatchers limit how long a single feature fetch or remote-evaluation request may take. The default is 30 seconds; pass `fetchTimeoutMillis` to the dispatcher to change it:
+
+```kotlin
+GBSDKBuilder(
+    apiKey = <API_KEY>,
+    apiHost = <GrowthBook_URL>,
+    attributes = <HashMap>,
+    networkDispatcher = GBNetworkDispatcherKtor(fetchTimeoutMillis = 5_000), // or GBNetworkDispatcherOkHttp(...)
+    trackingCallback = { gbExperiment, gbExperimentResult -> }
+).initialize()
+```
+
+- `0` means no timeout: the dispatcher waits for the response as long as it takes.
+- `null` applies the timeouts of the HTTP client you pass in instead. For the default `OkHttpClient` that includes a 10-second read timeout; the default Ktor client has no request timeout.
+- A negative value (or, for OkHttp, one above `Int.MAX_VALUE`) throws `IllegalArgumentException` when the dispatcher is created.
+- The limit also applies to the events the tracking plugin sends through the same dispatcher.
+- `suspendFeature()` waits at most 30 seconds for a refresh, even if you set a longer timeout here.
+- A custom Ktor `HttpClient` needs the `HttpTimeout` plugin installed for the limit to cover the whole request.
+- SSE streaming connections are not affected.
+
 #### Bundled fallback features (`setInitialFeatures`)
 
 For a robust offline-first setup, you can bundle a known-good features payload (snapshotted from the API at build time) and seed the SDK with it at init. This gives flags a valid value from the first millisecond — on first installs, offline launches, and empty/corrupt cache — instead of falling back to hardcoded code defaults.
