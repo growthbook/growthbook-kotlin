@@ -136,9 +136,8 @@ class GBNetworkDispatcherOkHttp(
                                 onError(IOException("Unexpected code $resp"))
                                 return
                             }
-                            resp.body?.string()?.let { body ->
-                                onSuccess(body)
-                            } ?: onError(IOException("Response body is null: ${resp.body}"))
+                            val body = resp.readBodyOrReportError(onError) ?: return
+                            onSuccess(body)
                         }
                     }
                 })
@@ -184,14 +183,17 @@ class GBNetworkDispatcherOkHttp(
                     response.use { resp ->
                         when (resp.code) {
                             in 200..299 -> {
-                                // Store the ETag only if the URL matches featuresPathPattern
+                                val body = resp.readBodyOrReportError(onError) ?: return
+
+                                // Store the ETag only once the body has been read in full, and
+                                // only if the URL matches featuresPathPattern. Caching it before
+                                // the read would leave an ETag for a payload that never arrived
+                                // when the connection drops mid-body, so every later poll would
+                                // get a 304 and the SDK would never receive the features.
                                 if (featuresPathPattern.matches(request)) {
                                     eTagCache.put(request, resp.headers["ETag"])
                                 }
-
-                                resp.body?.string()?.let { body ->
-                                    onSuccess(body)
-                                } ?: onError(Exception("Response body is null: ${resp.body}"))
+                                onSuccess(body)
                             }
 
                             304 -> {
@@ -393,12 +395,18 @@ class GBNetworkDispatcherOkHttp(
                     override fun onResponse(call: Call, response: Response) {
                         response.use { resp ->
                             if (!resp.isSuccessful || resp.code !in 200..299) {
-                                val errorBody = resp.body?.string() ?: ""
+                                // The error body is only decoration for the message: if reading it
+                                // fails, still report the status code rather than the read failure.
+                                val errorBody = try {
+                                    resp.body?.string()
+                                } catch (_: Exception) {
+                                    null
+                                } ?: ""
                                 onError(IOException("Unexpected code ${resp.code}: $errorBody"))
                                 return
                             }
-                            resp.body?.string()?.let { onSuccess(it) }
-                                ?: onError(IOException("Response body is null"))
+                            val body = resp.readBodyOrReportError(onError) ?: return
+                            onSuccess(body)
                         }
                     }
                 })
@@ -409,6 +417,32 @@ class GBNetworkDispatcherOkHttp(
                 onError(t)
             }
         }
+    }
+
+    /**
+     * Reads the whole response body, or reports why it could not through [onError].
+     *
+     * A connection that drops after the headers but before the end of the body makes the read
+     * throw. That happens inside OkHttp's `Callback.onResponse`, where OkHttp only logs the
+     * exception and never calls `onFailure`, so unless it is reported here the caller waits for a
+     * callback that never comes (issue #305).
+     *
+     * Any [Exception] is caught, not only [IOException]: OkHttp drops whatever `onResponse` throws,
+     * so a RuntimeException from a consumer interceptor's or custom `ResponseBody` would hang the
+     * caller just the same. Only the read is guarded: a failure inside the caller's `onSuccess`
+     * must not turn into a second callback.
+     *
+     * @return the body, or null when [onError] has already been called.
+     */
+    private fun Response.readBodyOrReportError(onError: (Throwable) -> Unit): String? {
+        val body = try {
+            body?.string()
+        } catch (e: Exception) {
+            onError(e)
+            return null
+        }
+        if (body == null) onError(IOException("Response body is null"))
+        return body
     }
 
     fun setLoggingEnabled(enabled: Boolean) {

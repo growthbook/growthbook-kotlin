@@ -1,8 +1,13 @@
 package com.sdk.growthbook.network
 
+import kotlinx.serialization.json.JsonObject
+import okhttp3.MediaType
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import okio.BufferedSource
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -38,6 +44,11 @@ class GBNetworkDispatcherOkHttpTest {
 
     private fun featuresUrl() = url("/api/features/my-key")
     private fun otherUrl() = url("/api/other/data")
+
+    /** A 200 whose headers arrive but whose connection closes halfway through the body. */
+    private fun bodyDroppingResponse() = MockResponse()
+        .setBody(RESPONSE_BODY)
+        .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
 
     /** Runs a GET and waits for either callback to fire (max 5 s). */
     private fun getSync(
@@ -138,6 +149,31 @@ class GBNetworkDispatcherOkHttpTest {
         getSync(featuresUrl(), onError = { error = it })
 
         assertNotNull(error)
+    }
+
+    // Issue #305: before the fix the body read threw inside OkHttp's onResponse, OkHttp swallowed it
+    // and neither callback fired, so getSync timed out.
+    @Test
+    fun `GET connection dropped while reading the body calls onError`() {
+        server.enqueue(bodyDroppingResponse())
+
+        var error: Throwable? = null
+        getSync(featuresUrl(), onError = { error = it })
+
+        assertNotNull(error)
+    }
+
+    @Test
+    fun `GET connection dropped while reading the body does not cache the ETag`() {
+        server.enqueue(bodyDroppingResponse().addHeader("ETag", "\"v1\""))
+        server.enqueue(MockResponse().setBody(RESPONSE_BODY))
+
+        getSync(featuresUrl())
+        getSync(featuresUrl())
+
+        server.takeRequest()
+        val second = server.takeRequest()
+        assertNull(second.getHeader("If-None-Match"))
     }
 
     @Test
@@ -244,6 +280,78 @@ class GBNetworkDispatcherOkHttpTest {
         postSync(otherUrl(), onError = { error = it })
 
         assertNotNull(error)
+    }
+
+    @Test
+    fun `POST connection dropped while reading the body calls onError`() {
+        server.enqueue(bodyDroppingResponse())
+
+        var error: Throwable? = null
+        postSync(otherUrl(), onError = { error = it })
+
+        assertNotNull(error)
+    }
+
+    @Test
+    fun `JSON POST connection dropped while reading the body calls onError`() {
+        server.enqueue(bodyDroppingResponse())
+
+        var error: Throwable? = null
+        val latch = CountDownLatch(1)
+        dispatcher.consumePOSTRequest(
+            url = otherUrl(),
+            headers = emptyMap(),
+            body = JsonObject(emptyMap()),
+            onSuccess = { latch.countDown() },
+            onError = { error = it; latch.countDown() },
+        )
+
+        assertTrue("POST timed out", latch.await(5, TimeUnit.SECONDS))
+        assertNotNull(error)
+    }
+
+    @Test
+    fun `JSON POST error status still reported when reading its body fails`() {
+        server.enqueue(bodyDroppingResponse().setResponseCode(500))
+
+        var error: Throwable? = null
+        val latch = CountDownLatch(1)
+        dispatcher.consumePOSTRequest(
+            url = otherUrl(),
+            headers = emptyMap(),
+            body = JsonObject(emptyMap()),
+            onSuccess = { latch.countDown() },
+            onError = { error = it; latch.countDown() },
+        )
+
+        assertTrue("POST timed out", latch.await(5, TimeUnit.SECONDS))
+        assertTrue(error is IOException)
+        assertTrue(error!!.message!!.startsWith("Unexpected code 500"))
+    }
+
+    // A non-IO failure while reading the body is dropped by OkHttp just like an IOException,
+    // so it must reach onError too.
+    @Test
+    fun `GET non-IO exception while reading the body calls onError`() {
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                chain.proceed(chain.request()).newBuilder()
+                    .body(object : ResponseBody() {
+                        override fun contentType(): MediaType? = null
+                        override fun contentLength(): Long = -1L
+                        override fun source(): BufferedSource =
+                            throw IllegalStateException("body source failed")
+                    })
+                    .build()
+            }
+            .build()
+        dispatcher = GBNetworkDispatcherOkHttp(client)
+        server.enqueue(MockResponse().setBody(RESPONSE_BODY))
+
+        var error: Throwable? = null
+        getSync(featuresUrl(), onError = { error = it })
+
+        assertTrue(error is IllegalStateException)
     }
 
     @Test
