@@ -94,12 +94,20 @@ class GBNetworkDispatcherKtor(
      * `null` disables the per-request bound and leaves whatever the [client] is configured
      * with. Requires the `HttpTimeout` plugin (installed on the default client); on a custom
      * client without it, only the socket timeout is applied by engines that support it.
+     * `0` means no request or socket timeout, even if the [client] configures one. A negative
+     * value throws [IllegalArgumentException].
      */
     private val fetchTimeoutMillis: Long? = DEFAULT_FETCH_TIMEOUT_MILLIS,
 ) : NetworkDispatcherWithNotModified, TrackingNetworkDispatcher {
 
     companion object {
         const val DEFAULT_FETCH_TIMEOUT_MILLIS: Long = 30_000L
+    }
+
+    init {
+        require(fetchTimeoutMillis == null || fetchTimeoutMillis >= 0) {
+            "fetchTimeoutMillis must not be negative (0 means no timeout), but was $fetchTimeoutMillis"
+        }
     }
 
     // Regex to match the desired URL pattern: "/api/features/<clientKey>"
@@ -451,7 +459,9 @@ class GBNetworkDispatcherKtor(
      * config — infinite on the default client, for the SSE stream's sake — stays untouched.
      */
     private fun HttpRequestBuilder.applyFetchTimeout() {
-        fetchTimeoutMillis?.let { millis ->
+        fetchTimeoutMillis?.let {
+            // Ktor rejects 0 and has its own marker for "no timeout".
+            val millis = if (it == 0L) INFINITE_TIMEOUT_MS else it
             timeout {
                 requestTimeoutMillis = millis
                 socketTimeoutMillis = millis

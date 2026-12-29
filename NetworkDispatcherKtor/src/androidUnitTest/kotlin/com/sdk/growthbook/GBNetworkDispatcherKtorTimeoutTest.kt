@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -135,5 +136,34 @@ class GBNetworkDispatcherKtorTimeoutTest {
             "expected HttpRequestTimeoutException, got $error",
             error is HttpRequestTimeoutException
         )
+    }
+
+    @Test
+    fun `zero fetchTimeout means no timeout even when the client configures one`() {
+        var error: Throwable? = null
+        var body: String? = null
+        val tightClient = HttpClient(stalledEngine(stallMillis = 700)) {
+            install(HttpTimeout) { requestTimeoutMillis = 200 }
+        }
+        val dispatcher = GBNetworkDispatcherKtor(client = tightClient, fetchTimeoutMillis = 0)
+
+        val job = dispatcher.consumeGETRequest(
+            request = FEATURES_URL,
+            onSuccess = { body = it },
+            onError = { error = it },
+        )
+        runBlocking { job.join() }
+
+        assertNull("0 should disable the timeout, got $error", error)
+        assertTrue(body == RESPONSE_BODY)
+    }
+
+    @Test
+    fun `negative fetchTimeout is rejected at construction`() {
+        listOf(-1L, Long.MIN_VALUE).forEach { millis ->
+            assertThrows(IllegalArgumentException::class.java) {
+                GBNetworkDispatcherKtor(fetchTimeoutMillis = millis)
+            }
+        }
     }
 }
