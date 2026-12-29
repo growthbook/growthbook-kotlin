@@ -262,7 +262,7 @@ While the network is reachable the freshness ceiling still holds (fresh data is 
 
 > **Observability caveat:** when the stale fallback is served, it is applied as a non-authoritative payload and your `GBCacheRefreshHandler` is **not** invoked — neither as success nor as failure. The handler's `(Boolean, GBError?)` contract cannot express "stale fallback served", so signalling either side would mislead. Treat `setServeStaleOnError` as a best-effort offline safety net, not something you can observe through the refresh handler.
 
-> **Scope:** the fallback covers *automatic* refreshes (startup, background polling, the stale-while-revalidate round). An explicit `refreshCache()` does not serve an expired cache — it reports the failure through your refresh handler instead. The freshness ceiling itself holds on every path: nothing older than `cacheMaxAge` is ever applied, including on `refreshCache()`.
+> **Scope:** the fallback covers *automatic* refreshes (startup, background polling, the stale-while-revalidate round). An explicit `refreshCache()` does not serve an expired cache — it reports the failure through your refresh handler instead (unless another refresh delivered features while it was running, in which case its failure is not reported). The freshness ceiling itself holds on every path: nothing older than `cacheMaxAge` is ever applied, including on `refreshCache()`.
 
 #### Background polling (`setRefreshInterval`)
 
@@ -350,6 +350,13 @@ not of the requested type.
   ```kotlin
   fun setRefreshHandler(handler: () -> Unit)
   ```
+
+  Every network refresh, including the first fetch started by `initialize()`, is bounded to 30 seconds by the SDK
+  itself, whatever `NetworkDispatcher` you use: if the dispatcher has not called back by then, the refresh counts as
+  failed and the handler is called with `isSuccess = false` (unless `setServeStaleOnError` serves an expired cache
+  instead, which does not call the handler — see the caching section above). A failure that arrives later for the same refresh is not
+  reported again, and neither is the failure of a refresh that a newer one has already completed. A response that
+  arrives later is still applied, and the handler is then called again with `isSuccess = true`.
 
 - method for set prefix of filename in cache directory GrowthBook-KMM.
 
