@@ -28,7 +28,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * DataSource for Feature API
  */
 internal class FeaturesDataSource(
-    private val dispatcher: NetworkDispatcher,
+    internal val dispatcher: NetworkDispatcher,
     private val gbContext: GBContext,
     private val gbOptions: GBOptions,
     val sseController: SSEConnectionController = SSEConnectionController(),

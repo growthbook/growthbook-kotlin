@@ -231,6 +231,8 @@ internal class FeaturesViewModel(
      */
     private val applyMutex = Mutex()
 
+    private val cacheMutex = Mutex()
+
     // Background polling loop + its backoff/CAS lifecycle live in Poller, not this view model. Jitter
     // spreads the post-failure backoff so many instances that failed together (e.g. after a server
     // outage) do not all re-poll in lockstep.
@@ -483,8 +485,20 @@ internal class FeaturesViewModel(
                         resumeOnce(FetchResult.Failed)
                     },
                     onNotModified = {
-                        dispatch(FetchOutcome.NotModified)
-                        resumeOnce(FetchResult.NotModified)
+                        coroutineScope.launch {
+                            val confirmed = cacheMutex.withLock {
+                                val writeFailed = isCacheWriteFailed()
+                                if (!writeFailed) {
+                                    renewCachedAtLocked()
+                                }
+                                !writeFailed
+                            }
+                            if (confirmed && onErrorFallback != null) {
+                                dispatch(outcomeOf(onErrorFallback, Source.CACHE, authoritative = false))
+                            }
+                            dispatch(FetchOutcome.NotModified)
+                            resumeOnce(FetchResult.NotModified)
+                        }
                     }
                 )
             }
@@ -631,13 +645,16 @@ internal class FeaturesViewModel(
             }
 
             if (cachingEnabled && persistToCache) {
-                runCatching { writeCache(model) }
-                    .onFailure {
-                        GB.error(
-                            errorMessage = "FeaturesViewModel: cache write failed, features still applied",
-                            throwable = it
-                        )
-                    }
+                cacheMutex.withLock {
+                    val result = runCatching { writeCache(model) }
+                    setCacheWriteFailed(result.isFailure)
+                    result
+                }.onFailure {
+                    GB.error(
+                        errorMessage = "FeaturesViewModel: cache write failed, features still applied",
+                        throwable = it
+                    )
+                }
             }
 
             outcomeOf(payload = decoded, source = Source.NETWORK).also { dispatch(it) }
@@ -694,9 +711,61 @@ internal class FeaturesViewModel(
         return s.gbDeserialize() to s.cachedAt
     }
 
+    private fun renewCachedAtLocked() {
+        if (!cachingEnabled || (cacheMaxAge == null && staleTtl == null)) return
+        runCatching {
+            val serializer = SerializableFeaturesDataModel.serializer()
+            cachingLayer.getData(fileName = cacheKey, serializer = serializer)?.let {
+                cachingLayer.putData(
+                    fileName = cacheKey,
+                    content = it.copy(cachedAt = Clock.System.now().toEpochMilliseconds()),
+                    serializer = serializer
+                )
+            }
+        }.onFailure { GB.error("FeaturesViewModel: cache age renewal failed", it) }
+    }
+
+    private suspend fun isCacheWriteFailed(): Boolean = failedCacheWritesMutex.withLock {
+        FailedCacheWriteKey(dataSource.dispatcher, cacheKey) in failedCacheWrites
+    }
+
+    private suspend fun setCacheWriteFailed(failed: Boolean) = failedCacheWritesMutex.withLock {
+        val key = FailedCacheWriteKey(dataSource.dispatcher, cacheKey)
+        if (failed) {
+            failedCacheWrites.remove(key)
+            if (failedCacheWrites.size >= MAX_FAILED_CACHE_WRITE_KEYS) {
+                failedCacheWrites.iterator().let {
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    }
+                }
+            }
+            failedCacheWrites.add(key)
+        } else {
+            failedCacheWrites.remove(key)
+        }
+    }
+
     private fun writeCache(model: FeaturesDataModel) = cachingLayer.putData(
         fileName = cacheKey,
         content = model.gbSerialize().copy(cachedAt = Clock.System.now().toEpochMilliseconds()),
         serializer = SerializableFeaturesDataModel.serializer()
     )
+
+    private class FailedCacheWriteKey(
+        private val dispatcher: Any,
+        private val cacheKey: String,
+    ) {
+        override fun equals(other: Any?): Boolean =
+            other is FailedCacheWriteKey && dispatcher === other.dispatcher && cacheKey == other.cacheKey
+
+        override fun hashCode(): Int = 31 * dispatcher.hashCode() + cacheKey.hashCode()
+    }
+
+    private companion object {
+        private const val MAX_FAILED_CACHE_WRITE_KEYS = 64
+        private val failedCacheWritesMutex = Mutex()
+        private val failedCacheWrites = LinkedHashSet<FailedCacheWriteKey>()
+    }
 }
